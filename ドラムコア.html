@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ドラムコア</title>
+<meta name="claude:search" content="暗い空間に浮かぶ神秘的なコアを左クリックか右クリックすると、バスドラムとスネアの音が鳴る。ドラムパッド、クリックで鳴らすおもちゃ。">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#05041a;color-scheme:dark}
+canvas{display:block;width:100%;height:100%;user-select:none}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="中央のコアを左クリックと右クリックで叩くとドラムが鳴る"></canvas>
+<script>
+// ---- 音:読み込み時に作っておき、クリックで即再生 ----
+const ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+const sr = ac.sampleRate;
+
+function make(sec, fn) {
+  const n = Math.floor(sr * sec), buf = ac.createBuffer(1, n, sr), d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = fn(i / sr);
+  // 洞窟のような残響を焼き込む
+  const wet = new Float32Array(n);
+  for (const ms of [29.7, 37.1, 43.7, 53.3]) {
+    const D = Math.floor(sr * ms / 1000), y = new Float32Array(n);
+    for (let i = D; i < n; i++) { y[i] = d[i - D] + 0.78 * y[i - D]; wet[i] += y[i]; }
+  }
+  let peak = 0;
+  for (let i = 0; i < n; i++) {
+    d[i] = (d[i] + wet[i] * 0.07) * Math.min(1, (n - i) / (sr * 0.2));
+    peak = Math.max(peak, Math.abs(d[i]));
+  }
+  for (let i = 0; i < n; i++) d[i] *= 0.97 / peak;
+  return buf;
+}
+const rnd = () => Math.random() * 2 - 1, ex = (t, k) => Math.exp(-t / k), TAU = Math.PI * 2;
+
+let p1 = 0;
+const kick = make(1.4, t => {
+  p1 += TAU * (48 + 130 * ex(t, 0.028)) / sr;
+  return Math.tanh(2.2 * (Math.sin(p1) * ex(t, 0.2)
+    + 0.3 * Math.sin(p1 * 1.59) * ex(t, 0.06)
+    + 0.5 * rnd() * ex(t, 0.003)));
+});
+let lp = 0, p2 = 0;
+const snare = make(1.4, t => {
+  const w = rnd(); lp += 0.2 * (w - lp);
+  p2 += TAU * (185 + 60 * ex(t, 0.015)) / sr;
+  return Math.tanh(1.6 * (0.7 * Math.sin(p2) * ex(t, 0.07)
+    + 0.35 * Math.sin(p2 * 1.78) * ex(t, 0.05)
+    + 0.8 * (w - lp) * ex(t, 0.09)
+    + 0.6 * rnd() * ex(t, 0.004)));
+});
+function play(buf) {
+  if (ac.state !== 'running') ac.resume();
+  const s = ac.createBufferSource();
+  s.buffer = buf; s.connect(ac.destination); s.start(0);
+}
+
+// ---- 見た目 ----
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let W, H, R, waves = [], hitT = -9999, color = '#a590ff';
+function size() {
+  W = cv.clientWidth; H = cv.clientHeight; R = Math.min(W, H) * 0.17;
+  const d = devicePixelRatio || 1;
+  cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener('resize', size); size();
+const stars = Array.from({ length: 90 }, () => ({ a: Math.random() * TAU, r: 0.8 + Math.random() * 4, s: Math.random() * 2 + 0.5 }));
+
+addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('mousedown', e => {
+  e.preventDefault();
+  if (e.button !== 0 && e.button !== 2) return;
+  if (Math.hypot(e.offsetX - W / 2, e.offsetY - H / 2) > R * 1.4) return;
+  const right = e.button === 2;
+  play(right ? snare : kick);
+  color = right ? '#5ff5e6' : '#ff6fb5';
+  hitT = performance.now();
+  waves.push({ t: hitT, c: color });
+});
+
+function ring(r, a, width, dash) {
+  g.globalAlpha = a; g.lineWidth = width; g.setLineDash(dash || []);
+  g.beginPath(); g.arc(0, 0, r, 0, TAU); g.stroke();
+}
+function loop(ts) {
+  const t = calm ? 0 : ts / 1000, punch = Math.exp(-(ts - hitT) / 140);
+  g.globalAlpha = 1; g.fillStyle = '#05041a'; g.fillRect(0, 0, W, H);
+  g.save(); g.translate(W / 2, H / 2);
+
+  g.fillStyle = '#cfc6ff';
+  for (const s of stars) {
+    const a = s.a + t * 0.02 * s.s;
+    g.globalAlpha = 0.25 + 0.2 * Math.sin(t * s.s + s.a);
+    g.fillRect(Math.cos(a) * s.r * R, Math.sin(a) * s.r * R, 2, 2);
+  }
+
+  const glow = g.createRadialGradient(0, 0, 0, 0, 0, R * (2.4 + punch));
+  glow.addColorStop(0, color + 'aa'); glow.addColorStop(0.4, color + '30'); glow.addColorStop(1, color + '00');
+  g.globalAlpha = 1; g.fillStyle = glow;
+  g.beginPath(); g.arc(0, 0, R * (2.4 + punch), 0, TAU); g.fill();
+
+  g.strokeStyle = color;
+  // 回転する魔法陣
+  [[1.35, 0.25, [2, 10]], [1.65, -0.15, [R * 0.5, R * 0.2]], [2, 0.08, [1, 6]]].forEach(([m, v, dash]) => {
+    g.save(); g.rotate(t * v); ring(R * m * (1 + punch * 0.08), 0.6, 2, dash); g.restore();
+  });
+  for (let k = 0; k < 2; k++) {
+    g.save(); g.rotate(t * 0.1 * (k ? -1 : 1) + k * Math.PI / 3);
+    g.setLineDash([]); g.globalAlpha = 0.35; g.lineWidth = 1; g.beginPath();
+    for (let i = 0; i < 4; i++) g.lineTo(Math.cos(i * TAU / 3) * R * 1.35, Math.sin(i * TAU / 3) * R * 1.35);
+    g.stroke(); g.restore();
+  }
+
+  waves = waves.filter(w => ts - w.t < 900);
+  for (const w of waves) {
+    const p = (ts - w.t) / 900;
+    g.strokeStyle = w.c; ring(R + p * R * 4, 1 - p, 4 * (1 - p) + 1);
+  }
+
+  const cr = R * (1 + 0.03 * Math.sin(t * 1.5) - 0.12 * punch);
+  const core = g.createRadialGradient(0, 0, 0, 0, 0, cr);
+  core.addColorStop(0, '#fff'); core.addColorStop(0.3, color); core.addColorStop(1, '#160f45');
+  g.globalAlpha = 1; g.fillStyle = core; g.beginPath(); g.arc(0, 0, cr, 0, TAU); g.fill();
+  g.strokeStyle = color; ring(cr, 1, 2);
+
+  g.restore();
+  cv.style.cursor = 'pointer';
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
